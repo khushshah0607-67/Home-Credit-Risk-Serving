@@ -1,175 +1,340 @@
-# Home Credit Risk Serving
+# Home Credit Risk — ML Training & Model Serving
 
-### Portable ML Inference · Five-Fold LightGBM Ensemble · FastAPI · Docker
+### End-to-End Machine Learning · LightGBM Ensemble · Optuna · SHAP · FastAPI · Docker
 
-A containerized machine learning inference service built to serve a five-fold LightGBM credit-risk ensemble through a portable, typed, and reproducible API.
+An end-to-end machine learning project covering model development, experimentation, explainability, artifact engineering, and production-oriented inference for credit default risk prediction.
 
-**The engineering focus:** turning a trained ML model into a reliable serving system—with explicit preprocessing reconstruction, deterministic feature alignment, native model artifacts, and a clean separation between inference logic and HTTP infrastructure.
+The project combines a tuned five-fold LightGBM ensemble with a portable model-serving architecture designed to preserve training-time preprocessing behavior across inference environments.
 
----
-
-## Overview
-
-`home-credit-serving` is the model-serving layer for `hc_risk`, a five-fold LightGBM ensemble developed for the Home Credit Default Risk problem.
-
-The service loads native LightGBM boosters, reconstructs the training-time preprocessing pipeline from a declarative JSON manifest, aligns incoming data to the expected feature space, and returns averaged default probabilities with threshold-based decisions.
-
-Rather than depending on serialized end-to-end scikit-learn pipelines, the serving system separates model weights from preprocessing specifications. This makes inference less dependent on training-environment internals and gives the serving layer explicit control over feature transformation.
-
-### Key Engineering Highlights
-
-- **Portable model serialization:** Native LightGBM `.txt` boosters instead of pickled end-to-end ML pipelines.
-- **Manifest-driven preprocessing:** Reconstructs preprocessing behavior from exported JSON metadata.
-- **Deterministic feature alignment:** Maintains the expected 240-feature inference representation, including rare-category buckets.
-- **Five-fold ensemble inference:** Loads and evaluates five boosters, then averages their predicted probabilities.
-- **Batch consistency:** Handles heterogeneous feature aliases without introducing batch-dependent scoring behavior.
-- **Typed inference API:** FastAPI endpoints with Pydantic request and response contracts.
-- **Containerized execution:** Docker-based serving with a non-root runtime and health checks.
-- **Automated verification:** Unit and integration tests covering ensemble behavior, preprocessing edge cases, and API contracts.
+**From model experimentation to reliable inference: building both the predictive model and the engineering system around it.**
 
 ---
 
-## System Architecture
+## Project Overview
 
-The serving architecture separates HTTP handling, request validation, preprocessing, model execution, and artifact management.
+Credit risk prediction is a binary classification problem where the objective is to estimate the probability of a customer defaulting on a loan.
 
-```mermaid
-flowchart TD
-    A[Client] --> B[FastAPI Application]
-    B --> C[Pydantic Request Validation]
-    C --> D[HomeCreditEnsembleAdapter]
+This project approaches the problem through two connected engineering components:
 
-    E[Versioned Model Bundle] --> F[JSON Manifest]
-    E --> G[Five Native LightGBM Boosters]
-    E --> H[Model Metadata]
+| Component | Focus |
+|---|---|
+| **`hc_risk`** | Model development, experimentation, validation, optimization, and explainability |
+| **`hc_serving`** | Model artifact export, preprocessing reconstruction, ensemble inference, and API deployment |
 
-    F --> D
-    G --> D
-    H --> D
+The training workflow evaluates candidate tabular models and preprocessing strategies, tunes LightGBM using Optuna, and validates the selected model using stratified five-fold cross-validation.
 
-    D --> I[Input Normalization]
-    I --> J[Feature Alignment]
-    J --> K[Five-Fold Inference]
-    K --> L[Mean Probability]
-    L --> M[Threshold-Based Decision]
-    M --> N[Typed Prediction Response]
-```
+The final model consists of five fold-specific LightGBM boosters. These are exported as native model files and consumed by a separate FastAPI serving application.
 
-### Inference Lifecycle
+### Key Highlights
 
-1. **Initialization:** The FastAPI lifespan loads the model bundle and initializes the `HomeCreditEnsembleAdapter`.
-2. **Validation:** Incoming records are validated against the Pydantic request schema.
-3. **Input normalization:** Feature aliases are coalesced and input data is prepared for transformation.
-4. **Preprocessing:** Manifest-defined imputation, scaling, encoding, and rare-category rules are reconstructed.
-5. **Feature alignment:** The transformed representation is aligned to the expected 240-feature layout.
-6. **Ensemble inference:** Each of the five native LightGBM boosters produces probability predictions.
-7. **Aggregation:** Predictions are averaged across folds and compared against the configured decision threshold.
-8. **Response:** The service returns model metadata, probabilities, and binary decisions.
+- Compared multiple tabular model families and feature/preprocessing configurations.
+- Used stratified five-fold cross-validation for model evaluation and ensemble construction.
+- Applied Optuna-based hyperparameter optimization to LightGBM.
+- Evaluated probability calibration and selected a cost-aware classification threshold.
+- Used SHAP for global feature attribution and individual prediction analysis.
+- Built a five-fold ensemble with averaged probability predictions.
+- Designed a manifest-driven preprocessing reconstruction system.
+- Preserved the expected 240-feature inference representation.
+- Addressed training-to-serving inconsistencies involving rare categories, missing values, and feature aliases.
+- Exported native LightGBM boosters instead of relying on serialized end-to-end scikit-learn pipelines.
+- Developed a typed FastAPI inference service with automated tests and Docker support.
 
 ---
 
-## Engineering Decisions & Challenges
+# 1. Machine Learning Development — `hc_risk`
 
-The central challenge was not simply exposing a trained model through an endpoint. It was preserving inference behavior across environments while handling the inconsistencies that can emerge between training data preparation and real serving inputs.
+## 1.1 Problem Framing & Validation Strategy
 
-### 1. Replacing Fragile Pipeline Serialization
+The task is framed as binary credit-risk classification.
 
-**Problem**
+The model estimates a probability of default for each input record. A decision threshold subsequently converts that probability into a binary prediction.
 
-The original serving approach relied on serialized scikit-learn pipelines. Version differences between training and serving environments introduced compatibility problems, including failures caused by changes in internal estimator representations.
+- **Prediction target:** Probability of credit default.
+- **Task:** Binary classification.
+- **Modeling approach:** Gradient-boosted decision trees.
+- **Validation:** Stratified five-fold cross-validation.
+- **Final architecture:** Five-fold LightGBM ensemble.
 
-**Solution**
+### Cross-Validation Strategy
 
-The V4 artifact format separates model weights from preprocessing metadata:
+A `StratifiedKFold` strategy with five folds was used to preserve the target class distribution across validation splits.
 
-- Five native LightGBM booster files (`.txt`).
-- `export_manifest.json` containing feature definitions and preprocessing specifications.
-- `summary.json` containing model version and decision-threshold metadata.
+Each fold trains an independent LightGBM model, allowing evaluation across multiple data partitions rather than relying on a single train-validation split.
 
-The serving adapter reconstructs the required preprocessing behavior without unpickling the complete training pipeline.
+The fold predictions also form the basis of the final ensemble and the saved out-of-fold probability reference.
 
-**Engineering impact:** A more portable inference boundary with explicit, inspectable preprocessing rules.
+This provides a more systematic evaluation process and supports downstream probability analysis and decision-threshold selection.
 
-### 2. Deterministic Feature-Space Reconstruction
+## 1.2 Model Comparison & Experimentation
 
-**Problem**
+Before selecting the final model, multiple tabular model families and feature/preprocessing configurations were compared under the same five-fold cross-validation framework.
 
-One-hot encoding with rare-category grouping can change the effective transformed feature space. In this workflow, mismatches between 249 generated columns and the expected 240 model features created an inference alignment problem.
+The experimentation process considered both predictive behavior and practical engineering constraints.
 
-**Solution**
+### Evaluation Dimensions
 
-The exported manifest preserves the required input/output feature names and rare-category metadata, including `ohe_infrequent_categories_`.
+- Classification discrimination and predictive performance.
+- Cost-sensitive decision performance.
+- Effects of alternative feature and preprocessing configurations.
+- Training time and computational efficiency.
+- Checkpoint and training-resumption reliability.
+- Inference efficiency and deployment suitability.
 
-The adapter applies the exported rules and aligns the transformed data to the expected 240-feature representation, including the appropriate `*_infrequent_sklearn` buckets.
+### Model Selection
 
-**Engineering impact:** The serving representation follows the exported model contract instead of relying on assumptions about encoder behavior at runtime.
+The tuned five-fold LightGBM ensemble was selected for the V4 serving bundle based on its cross-validation and cost-performance balance, alongside its suitability for native artifact export.
 
-### 3. Batch-Invariant Feature Alias Handling
+The decision considered more than predictive performance alone: the model also needed to fit a reproducible and maintainable inference architecture.
 
-**Problem**
+## 1.3 Feature Engineering & Preprocessing
 
-The input data contained legacy aliases such as `inst_tx_cnt` and `nst_tx_cnt`.
+A consistent feature representation is essential for both model quality and reliable inference.
 
-A naive column-presence check could fail when records containing different aliases appeared in the same batch, leaving missing values and potentially changing prediction behavior.
+The preprocessing workflow accounts for heterogeneous tabular inputs, missing values, categorical variables, and the feature-space changes introduced by encoding.
 
-**Solution**
+### Input Normalization
 
-The adapter uses vectorized `combine_first` logic to coalesce `inst_tx_cnt` into `nst_tx_cnt` before transformation.
+Feature names are standardized around the training-time input schema.
 
-This ensures that equivalent records retain consistent feature information whether processed individually or together.
+Legacy and alternate feature names are handled through deterministic alias normalization. For example:
 
-**Engineering impact:** Improved batch consistency and protection against silent signal loss during preprocessing.
+`inst_tx_cnt` → `nst_tx_cnt`
 
-### 4. Defensive Numerical Preprocessing
+This prevents equivalent information from being lost when different records use different feature aliases.
 
-The adapter explicitly handles several edge cases that can destabilize inference:
+### Missing-Value Handling
 
-- `NaN` and infinite values.
-- Missing values encountered during most-frequent imputation.
-- Zero-variance scaling behavior.
-- DataFrame fragmentation caused by repeated column assignment.
+Preprocessing includes explicit handling for:
 
-Feature preparation uses consolidated alignment operations rather than repeated assignments, reducing unnecessary DataFrame fragmentation.
+- Missing numeric and categorical values.
+- `NaN` and infinite numerical values.
+- Missing values encountered during most-frequent categorical imputation.
+- Zero-variance features and zero-scale numerical transformations.
 
-**Engineering impact:** More predictable preprocessing behavior across heterogeneous inference inputs.
+These safeguards help maintain a valid numerical representation throughout preprocessing and inference.
 
-### 5. Separation of Inference and API Responsibilities
+### Categorical Encoding & Rare-Category Handling
 
-`HomeCreditEnsembleAdapter` is independent of FastAPI request and response schemas.
+One-hot encoding is used to represent categorical features, with infrequent-category grouping following `min_frequency=100` semantics.
 
-This separation keeps model loading, preprocessing, feature alignment, and ensemble scoring isolated from HTTP transport concerns.
+Rare-category metadata is retained so that inference can reproduce the expected encoded representation.
 
-The FastAPI application handles lifecycle management, request validation, routing, and response serialization, while the adapter owns the ML inference workflow.
+The exported preprocessing contract preserves:
 
-**Engineering impact:** A modular serving architecture that can be tested independently of the API layer.
+- Input feature names.
+- Output feature names.
+- Encoding and imputation specifications.
+- Infrequent-category metadata through `ohe_infrequent_categories_`.
+
+### Feature-Space Alignment
+
+The serving pipeline reconstructs the expected transformed feature layout and aligns it to exactly 240 features.
+
+This is particularly important because rare-category grouping and encoding behavior can otherwise result in differences between generated and expected feature columns.
+
+The final ordering follows the exported `feature_names_out` contract.
+
+## 1.4 Hyperparameter Optimization with Optuna
+
+Optuna was used to refine LightGBM hyperparameters and improve the balance between cross-validation generalization and cost-sensitive performance.
+
+The tuning workflow forms part of the model-selection process rather than treating the initial model configuration as the final solution.
+
+The selected configuration was used to build the five-fold model ensemble exported in V4.
+
+## 1.5 Probability Evaluation & Decision Thresholding
+
+Credit-risk probabilities and binary decisions serve different purposes.
+
+The model produces a probability estimate, while a separate threshold determines the final classification.
+
+The project evaluates probability calibration and uses a cost-aware threshold-selection strategy rather than assuming that 0.5 is always the optimal decision boundary.
+
+The selected threshold is stored as `best_cost_threshold` in the exported model metadata.
+
+A fallback threshold of `0.5` is used by the serving layer when a configured threshold is unavailable.
+
+This keeps probability estimation separate from the business-oriented decision rule.
+
+## 1.6 SHAP Explainability
+
+Model interpretability is incorporated into the offline evaluation workflow using tree-based SHAP analysis.
+
+The objective is to understand which features influence model predictions and to inspect whether the learned behavior is consistent with the intended credit-risk problem.
+
+### Explainability Analysis
+
+- **Global feature attribution:** Identifying influential features across model predictions.
+- **Local feature attribution:** Examining feature contributions for individual predictions.
+- **Non-linear behavior:** Inspecting how feature values influence model output.
+- **Prediction auditing:** Investigating high-risk and low-risk predictions.
+- **Feature sanity checks:** Using attribution patterns to review feature engineering and unexpected model behavior.
+
+SHAP analysis is kept outside the real-time prediction endpoint.
+
+This separates interpretability and offline auditing from the latency-sensitive inference path while retaining explainability as part of model evaluation.
 
 ---
 
-## Model Artifact Architecture
+# 2. Model Architecture & Ensemble Strategy
 
-The serving system uses a structured V4 model bundle.
+The selected model uses five independent LightGBM boosters trained through the five-fold validation workflow.
+
+Instead of deploying a single fold model, the serving layer evaluates all five boosters and averages their probability predictions.
+
+For an input record \(x\), the ensemble prediction is:
+
+\[
+P(y=1\mid x)=\frac{1}{5}\sum_{i=1}^{5}P_i(y=1\mid x)
+\]
+
+The averaged probability is subsequently compared with the configured decision threshold:
+
+\[
+\hat{y} =
+\begin{cases}
+1 & P(y=1\mid x)\geq t\\
+0 & P(y=1\mid x)<t
+\end{cases}
+\]
+
+Where \(t\) represents the selected decision threshold.
+
+This separates the model's probability output from the final binary classification decision.
+
+---
+
+# 3. Model Export & Artifact Engineering
+
+A major engineering objective was to establish a clean boundary between model training and model serving.
+
+Rather than serializing the complete preprocessing and model pipeline using pickle or joblib, the project exports native LightGBM boosters alongside explicit preprocessing metadata.
+
+This reduces dependence on serialized scikit-learn internals and makes the serving contract more transparent.
+
+### V4 Artifact Bundle
 
 | Artifact | Responsibility |
 |---|---|
-| `export_manifest.json` | Fold paths, input/output feature names, preprocessing rules, and rare-category metadata |
-| `summary.json` | Model version and optimized decision threshold |
 | `fold_models/*.txt` | Five native LightGBM booster models |
-| `oof_probs_tuned_lgbm.npy` | Reference out-of-fold probabilities for offline sanity checks |
+| `export_manifest.json` | Fold paths, input/output feature names, preprocessing rules, and rare-category metadata |
+| `summary.json` | Model version and selected decision threshold |
+| `oof_probs_tuned_lgbm.npy` | Reference out-of-fold probabilities for offline validation |
 
-The manifest and summary form the contract between model export and the serving adapter.
+### Why Native Model Export?
 
-This design keeps model parameters separate from preprocessing metadata and avoids coupling inference to a serialized scikit-learn pipeline.
+The earlier serialized-pipeline approach encountered compatibility issues across scikit-learn versions.
+
+The training and serving environments used different versions, resulting in problems with serialized estimator internals.
+
+The V4 approach separates:
+
+- Model parameters from preprocessing definitions.
+- Training-time preprocessing specifications from serving implementation.
+- Model export from API deployment.
+
+The serving adapter reconstructs the required preprocessing behavior using the exported manifest and loads the LightGBM boosters directly.
 
 ---
 
-## API Interface
+# 4. ML Engineering — `hc_serving`
 
-The service exposes a lightweight HTTP interface for model inference and readiness checks.
+## 4.1 Serving Architecture
 
-| Method | Endpoint | Purpose |
+The inference service is built using FastAPI and a dedicated `HomeCreditEnsembleAdapter`.
+
+The adapter owns model loading, preprocessing reconstruction, feature alignment, and ensemble prediction.
+
+The API layer handles request validation, application lifecycle, routing, and response serialization.
+
+### Architecture
+
+```mermaid
+flowchart TD
+    A[Training & Experimentation] --> B[Five-Fold LightGBM Ensemble]
+    B --> C[Model Export Pipeline]
+
+    C --> D[Native Booster Files]
+    C --> E[Preprocessing Manifest]
+    C --> F[Model Metadata]
+
+    D --> G[HomeCreditEnsembleAdapter]
+    E --> G
+    F --> G
+
+    H[Client Request] --> I[FastAPI]
+    I --> J[Pydantic Validation]
+    J --> G
+
+    G --> K[Input Normalization]
+    K --> L[Preprocessing Reconstruction]
+    L --> M[240-Feature Alignment]
+    M --> N[Five-Fold Inference]
+    N --> O[Probability Averaging]
+    O --> P[Threshold-Based Decision]
+    P --> Q[Prediction Response]
+```
+
+## 4.2 Training-to-Serving Preprocessing Parity
+
+One of the most important challenges was ensuring that the serving implementation reproduced the feature transformations expected by the trained models.
+
+### Rare-Category Alignment
+
+Rare-category grouping caused a mismatch between 249 generated/expanded columns and the expected 240-feature model representation.
+
+The serving adapter uses the exported infrequent-category metadata and output feature names to reconstruct the required representation.
+
+### Mixed Feature Aliases
+
+A heterogeneous batch could contain records using different aliases for the same underlying feature.
+
+Naive column-presence checks could result in missing information and inconsistent scores.
+
+The adapter uses vectorized `combine_first` operations to normalize aliases before transformation.
+
+### Numerical Stability
+
+The inference pipeline explicitly handles missing values, infinite values, imputation edge cases, and zero-scale transformations.
+
+### Efficient DataFrame Construction
+
+Repeated column assignment previously introduced DataFrame fragmentation warnings.
+
+The serving implementation uses consolidated feature alignment and single-pass frame construction to avoid unnecessary fragmentation.
+
+## 4.3 Inference Adapter
+
+`HomeCreditEnsembleAdapter` encapsulates the complete ML inference workflow independently of the API schemas.
+
+Its responsibilities include:
+
+- Loading the exported manifest and model metadata.
+- Loading five native LightGBM boosters.
+- Reconstructing preprocessing behavior.
+- Normalizing incoming feature aliases.
+- Aligning transformed data to the expected feature schema.
+- Handling numerical preprocessing edge cases.
+- Generating fold-level probability predictions.
+- Averaging ensemble probabilities.
+- Applying the configured classification threshold.
+
+The adapter also preserves caller-provided input data rather than mutating the original records or DataFrames.
+
+## 4.4 FastAPI Application
+
+The FastAPI application initializes the inference adapter through its lifespan mechanism.
+
+The loaded adapter is stored in application state and reused for prediction requests.
+
+This avoids rebuilding the model and preprocessing components for every incoming request.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/health` | Service and model readiness |
-| `POST` | `/predict` | Batch credit-risk probability inference |
+| `GET` | `/health` | Model and service readiness |
+| `POST` | `/predict` | Batch credit-risk inference |
 
 ### Health Response
 
@@ -208,93 +373,105 @@ The service exposes a lightweight HTTP interface for model inference and readine
 }
 ```
 
-*The request and response illustrate the API structure; the example records are not a complete production feature payload.*
+*These examples illustrate the API contract; the abbreviated records are not a complete production feature payload.*
 
-### API Design
+### API Design Considerations
 
-- Pydantic v2 request and response models.
-- Batch-oriented prediction interface.
-- Explicit model version and threshold in prediction responses.
-- Input validation with HTTP 422 responses for invalid requests.
-- Model initialization through FastAPI lifespan management.
-- Interactive OpenAPI documentation through `/docs`.
+- Typed request and response schemas using Pydantic v2.
+- Batch-oriented prediction.
+- Explicit model version and threshold in responses.
+- HTTP 422 validation for malformed or empty requests.
+- Model initialization during application lifespan.
+- Interactive OpenAPI documentation.
 
 ---
 
-## Testing & Quality Assurance
+# 5. Testing & Reliability
 
-Testing focuses on the behavior of the inference adapter and the API boundary.
+Testing covers both the model-serving adapter and the HTTP interface.
 
-### Unit Tests — Inference Adapter
+### Unit Testing
 
-- Five-fold probability averaging.
+The inference adapter is tested for:
+
+- Correct five-fold probability averaging.
 - Batch-versus-individual prediction invariance for mixed feature aliases.
-- Default threshold behavior when threshold metadata is absent.
-- Fail-fast behavior for missing model artifacts.
+- Default threshold fallback behavior.
+- Fail-fast behavior when model artifacts are missing.
 - Preservation of caller-provided input data.
 
-### Integration Tests — FastAPI
+### Integration Testing
+
+The FastAPI application is tested for:
 
 - Health endpoint readiness.
 - Prediction request and response contracts.
 - Prediction ordering.
-- Invalid request handling and HTTP 422 validation responses.
-- Isolated adapter testing using a stub implementation.
+- Invalid request handling.
+- HTTP 422 validation behavior.
+- Isolated API behavior using a stub adapter.
 
-### Code Quality
+### Static Analysis & Code Quality
 
-The project uses:
+| Tool | Purpose |
+|---|---|
+| pytest | Automated testing |
+| HTTPX | API integration testing |
+| Ruff | Formatting and linting |
+| mypy | Static type checking |
+| uv | Dependency and environment management |
 
-- **Ruff** for formatting and linting.
-- **mypy** for static type checking.
-- **pytest** for automated tests.
-- **HTTPX** for API-level testing.
-
-Dependency versions are maintained through `pyproject.toml` and `uv.lock` for reproducible environments.
+The project uses a locked dependency specification through `uv.lock` to support reproducible environments.
 
 ---
 
-## Containerization
+# 6. Containerization & Deployment Architecture
 
-The service is packaged using Docker and Docker Compose.
+The inference application is containerized using Docker and Docker Compose.
 
-The container environment is designed around the requirements of native LightGBM inference:
+The runtime environment includes:
 
 - Python 3.13 slim base image.
-- `libgomp1` runtime dependency for LightGBM.
+- LightGBM runtime dependency (`libgomp1`).
 - Non-root application user.
-- Unbuffered application logs.
-- Disabled bytecode generation.
-- Container health check on the serving API.
+- Unbuffered application logging.
+- Disabled Python bytecode generation.
+- Container health checks.
 
-Model artifacts are maintained separately from source control and supplied through the configured model bundle directory.
+The model artifact bundle is maintained separately from source control and supplied through the configured `MODEL_BUNDLE_DIR`.
+
+This keeps model artifacts independent of the application source and allows the serving application to load a specified model bundle at runtime.
 
 ---
 
-## Technology Stack
+# 7. Technology Stack
 
-| Layer | Technologies |
+| Category | Technologies |
 |---|---|
-| Language | Python 3.13 |
-| API | FastAPI, Uvicorn |
-| ML Inference | LightGBM |
+| Programming | Python 3.13 |
+| Machine Learning | LightGBM |
+| Hyperparameter Optimization | Optuna |
+| Model Explainability | SHAP |
+| Validation & Evaluation | StratifiedKFold, scikit-learn |
 | Data Processing | NumPy, pandas |
-| Validation & Configuration | Pydantic v2, pydantic-settings |
-| Model Artifacts | Native LightGBM, JSON |
+| Model Serving | FastAPI, Uvicorn |
+| Data Validation | Pydantic v2 |
+| Configuration | pydantic-settings |
+| Artifact Management | Native LightGBM, JSON |
 | Testing | pytest, HTTPX |
-| Code Quality | Ruff, mypy |
-| Packaging | uv |
-| Deployment | Docker, Docker Compose |
+| Static Analysis | Ruff, mypy |
+| Dependency Management | uv |
+| Containerization | Docker, Docker Compose |
 
 ---
 
-## Project Structure
+# 8. Repository Structure
 
 ```text
 Home-Credit-Risk-Serving/
 │
 ├── artifacts/
-│   └── hc_risk/                 # Local V4 model bundle
+│   └── hc_risk/                  # Local V4 model bundle
 │       ├── export_manifest.json
 │       ├── summary.json
 │       ├── oof_probs_tuned_lgbm.npy
@@ -303,9 +480,9 @@ Home-Credit-Risk-Serving/
 ├── src/
 │   └── hc_serving/
 │       ├── __init__.py
-│       ├── adapter.py           # Model loading and inference pipeline
-│       ├── app.py               # FastAPI application and lifecycle
-│       └── schemas.py           # Typed API contracts
+│       ├── adapter.py            # Inference and preprocessing adapter
+│       ├── app.py                # FastAPI application
+│       └── schemas.py            # Request/response contracts
 │
 ├── tests/
 │   ├── unit/
@@ -323,11 +500,11 @@ Home-Credit-Risk-Serving/
 
 ---
 
-## Related Work
+# 9. Related Engineering Work
 
 **[ML-Systems-Starter](https://github.com/khushshah0607-67/ML-Systems-Starter)**
 
-A supporting repository for reusable ML systems patterns and artifact conventions.
+A supporting repository focused on reusable machine learning systems patterns and artifact conventions.
 
 ---
 
