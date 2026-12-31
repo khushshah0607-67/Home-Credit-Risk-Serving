@@ -184,19 +184,19 @@ Instead of deploying a single fold model, the serving layer evaluates all five b
 
 For an input record \(x\), the ensemble prediction is:
 
-\[
+$$
 P(y=1\mid x)=\frac{1}{5}\sum_{i=1}^{5}P_i(y=1\mid x)
-\]
+$$
 
 The averaged probability is subsequently compared with the configured decision threshold:
 
-\[
+$$
 \hat{y} =
 \begin{cases}
-1 & P(y=1\mid x)\geq t\\
-0 & P(y=1\mid x)<t
+1 & \text{if } P(y=1\mid x)\geq t\\
+0 & \text{if } P(y=1\mid x)<t
 \end{cases}
-\]
+$$
 
 Where \(t\) represents the selected decision threshold.
 
