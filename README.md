@@ -191,14 +191,14 @@ $$
 The averaged probability is subsequently compared with the configured decision threshold:
 
 $$
-\hat{y} =
-\begin{cases}
-1 & \text{if } P(y=1\mid x)\geq t\\
-0 & \text{if } P(y=1\mid x)<t
-\end{cases}
+\hat{y} = \mathbb{1}\left(P(y=1\mid x)\geq t\right)
 $$
 
-Where \(t\) represents the selected decision threshold.
+Where:
+- \(\hat{y}\) is the predicted binary class.
+- \(P(y=1\mid x)\) is the ensemble-predicted default probability.
+- \(t\) is the configured decision threshold.
+- \(\mathbb{1}(\cdot)\) returns 1 when the condition is true and 0 otherwise.
 
 This separates the model's probability output from the final binary classification decision.
 
